@@ -1,0 +1,316 @@
+﻿<#@ template debug="false" language="C#" hostspecific="true" #>
+<#@ assembly name="ThirdParty" #>
+<#@ parameter type = "System.String" name = "templateName"#>
+<#@ parameter type = "System.String" name = "schemaAssemblyName"#>
+<#@ parameter type = "System.String" name = "schemaTypeName"#>
+<#@ parameter type = "System.String" name = "entityNamespace"#>
+<#@ parameter type = "System.String" name = "additionalNamespaces"#>
+<#@ import namespace="System.Text" #>
+<#@ import namespace="System.Collections.Generic" #>
+<#@ import namespace="System.Linq" #>
+<#@ import namespace="UnityEditor" #>
+<#@ import namespace="RSG.Promises" #>
+<#@ import namespace="Project.Codegen.Editor.Network" #>
+<#@ include file="EntityGenerators.ttinclude"#>
+<#@ output extension=".cs" #>
+<#
+    var policy = new NetworkSchemaParser.Policy(schemaAssemblyName, schemaTypeName);
+    var parser = new NetworkSchemaParser(policy);
+#>
+using UniRx;
+using Project.Server.Higgs;
+using Project.Scenes.Battle.Gameplay.NetworkApi;
+using Project.Services;
+<#
+    GenerateNamespaces(parser.GetNamespaces());
+    GenerateAdditionalNamespaces(additionalNamespaces);
+#>
+
+<#
+    GenerateHeaderComment(templateName);
+#>
+namespace <#=entityNamespace#>
+{
+    public interface I<#=parser.GetEntityName()#>HiggsAdaptor : IDisposable
+    {
+        I<#=parser.GetEntityName()#>SyncedStateReadonly State { get; }
+        I<#=parser.GetEntityName()#>Commands Commands { get; }
+        static I<#=parser.GetEntityName()#>HiggsAdaptor Create(
+            HiggsService higgsService, HiggsEntity higgsEntity, IBattleNetwork battleNetwork, IUpdater updater,
+            <#=parser.GetEntityName()#>SyncedState state, I<#=parser.GetEntityName()#>LocalModel model, I<#=parser.GetEntityName()#>View view
+            )
+        {
+            return battleNetwork.IsHiggs()
+                ? new <#=parser.GetEntityName()#>HotSwappingAdaptor(higgsService, higgsEntity, battleNetwork, updater, state, model, view)
+                : new <#=parser.GetEntityName()#>NullTransportAdaptor(updater, state, model);
+        }
+    }
+
+    public interface I<#=parser.GetEntityName()#>LocalModel
+    {
+<#
+        PushIndent(new string(' ', 2*4));
+        var cmdGen = new CommandGenerator(this);
+        var stateArg = $"I{parser.GetEntityName()}SyncedState state";
+        parser.GetCommands().Each(cmd => cmdGen.InterfaceDeclarationWithState(stateArg, cmd));
+        PopIndent();
+#>
+        void UpdateState(<#=stateArg#>);
+    }
+
+    public interface I<#=parser.GetEntityName()#>View
+    {
+        void InitView(I<#=parser.GetEntityName()#>SyncedStateReadonly state);
+    }
+
+
+    // can swap role between master and proxy on the fly
+    internal class <#=parser.GetEntityName()#>HotSwappingAdaptor :  I<#=parser.GetEntityName()#>HiggsAdaptor, I<#=parser.GetEntityName()#>Commands, IUpdatable
+    {
+        private readonly <#=parser.GetEntityName()#>SyncedState _state;
+        private readonly I<#=parser.GetEntityName()#>LocalModel _model;
+        private readonly I<#=parser.GetEntityName()#>View _view;
+
+        private <#=parser.GetEntityName()#>SyncedStateReceiver _stateReceiver;
+        private <#=parser.GetEntityName()#>SyncedStateSender _stateSender;
+        private <#=parser.GetEntityName()#>CommandsReceiver _commandsReceiver;
+        private <#=parser.GetEntityName()#>CommandsSender _commandsSender;
+
+        private readonly HiggsService _higgsService;
+        private readonly HiggsEntity _higgsEntity;
+        private readonly IBattleNetwork _battleNetwork;
+        private readonly IUpdater _updater;
+
+        private ReactiveProperty<bool> _isMaster;
+        private IDisposable _isMasterSubscription;
+
+        private ReactiveProperty<bool> _isDirty;
+        private IDisposable _isDirtySubscription;
+
+        public I<#=parser.GetEntityName()#>SyncedStateReadonly State => _state;
+        public I<#=parser.GetEntityName()#>Commands Commands => this;
+
+        public <#=parser.GetEntityName()#>HotSwappingAdaptor(
+            HiggsService higgsService, HiggsEntity higgsEntity, IBattleNetwork battleNetwork, IUpdater updater,
+            <#=parser.GetEntityName()#>SyncedState state, I<#=parser.GetEntityName()#>LocalModel model, I<#=parser.GetEntityName()#>View view)
+        {
+            _higgsService = higgsService;
+            _higgsEntity = higgsEntity;
+            _battleNetwork = battleNetwork;
+            _updater = updater;
+
+            _state = state;
+            _model = model;
+            _view = view;
+                
+            _isMaster = new ReactiveProperty<bool>(GetIsMaster());
+            _isDirty = new ReactiveProperty<bool>(false);
+            _isMasterSubscription = _isMaster.Subscribe(OnRoleChanged);
+            _updater.Subscribe(this);
+        }
+
+        void IUpdatable.Update()
+        {
+            UpdateIsMaster();
+                    
+            if (GetIsMaster())
+            {
+                _model.UpdateState(_stateSender);
+            }
+        }
+
+    #region I<#=parser.GetEntityName()#>Commands
+
+        
+<#
+    foreach (var cmd in parser.GetCommands())
+    {
+        var argsCall = CommandGenerator.ArgsCall(cmd.args);
+        argsCall = string.IsNullOrEmpty(argsCall) ? "_stateSender" : $"_stateSender, {argsCall}";
+#>
+        void I<#=parser.GetEntityName()#>Commands.<#=cmd.name#>(<#=CommandGenerator.ArgsDeclaration(cmd.args)#>)
+        {
+            UpdateIsMaster();
+
+            if (GetIsMaster())
+            {
+                _model.<#=cmd.name#>(<#=argsCall#>);
+            }
+            else
+            {
+                _commandsSender.<#=cmd.name#>(<#=CommandGenerator.ArgsCall(cmd.args)#>);
+            }            
+        }
+
+<#
+
+    }
+#> 
+
+    #endregion
+            
+        private void OnRoleChanged(bool isMaster)
+        {
+            if (isMaster)
+            {
+                SwitchToMaster();
+            }
+            else
+            {
+                SwitchToProxy();
+            }
+        }
+
+        private void SwitchToMaster()
+        {
+            _stateReceiver ??= new <#=parser.GetEntityName()#>SyncedStateReceiver(_higgsEntity, _state);
+            _higgsEntity.OnUpdateStateReceived -= SendResetToViewOnce;
+            _higgsEntity.OnUpdateStateReceived += SendResetToViewOnce;
+
+            _commandsSender = null;
+            if (_higgsEntity is HiggsSceneEntity higgsSceneEntity)
+            {
+                ControlDirtinessOfSceneEntity(higgsSceneEntity);
+            }
+
+            _stateSender ??= new <#=parser.GetEntityName()#>SyncedStateSender(_state, _higgsEntity, _higgsService);
+            _commandsReceiver ??= new <#=parser.GetEntityName()#>CommandsReceiver(_higgsEntity, this);
+        }
+
+        private void SwitchToProxy()
+        {
+            _stateSender?.Dispose();
+            _stateSender = null;
+            _commandsReceiver?.Dispose();
+            _commandsReceiver = null;
+
+            _stateReceiver ??= new <#=parser.GetEntityName()#>SyncedStateReceiver(_higgsEntity, _state);
+            _commandsSender ??= new <#=parser.GetEntityName()#>CommandsSender(_higgsEntity);
+            _higgsEntity.OnUpdateStateReceived -= SendResetToViewOnce;
+            _higgsEntity.OnUpdateStateReceived += SendResetToViewOnce;
+
+            StopControllingDirtiness();
+        }
+
+        private void SendResetToViewOnce(MessageBuffer _, float __)
+        {
+            _higgsEntity.OnUpdateStateReceived -= SendResetToViewOnce;
+            _view.InitView(State);
+        }
+
+        private void ControlDirtinessOfSceneEntity(HiggsSceneEntity higgsSceneEntity)
+        {
+            higgsSceneEntity.OnSerializeStateReceived += OnSerializeStateReceived;
+            _isDirtySubscription?.Dispose();
+            _isDirty.Value = false;
+            _isDirtySubscription =
+                _isDirty
+                    .DistinctUntilChanged()
+                    .Subscribe(higgsSceneEntity.SetDirty);
+
+            _state.OnChanged += MarkDirty;
+        }
+
+        private void StopControllingDirtiness()
+        {
+            if (_isDirtySubscription != null)
+            {
+                _isDirtySubscription.Dispose();
+                _isDirtySubscription = null;
+                _state.OnChanged -= MarkDirty;
+                _higgsEntity.OnSerializeStateReceived -= OnSerializeStateReceived;
+                _isDirty.Value = false;
+            }
+        }
+
+        private void MarkDirty()
+        {
+            _isDirty.Value = true;
+        }
+
+        private void OnSerializeStateReceived(MessageBuffer message)
+        {
+            _isDirty.Value = false;
+        }
+            
+        private bool GetIsMaster()
+        {
+            return _battleNetwork.AmIMasterClient();
+        }
+            
+        private void UpdateIsMaster()
+        {
+            _isMaster.Value = GetIsMaster();
+        }
+
+        public void Dispose()
+        {
+            _updater.Unsubscribe(this);
+            _stateReceiver?.Dispose();
+            _stateSender?.Dispose();
+            _commandsReceiver?.Dispose();
+            _isMasterSubscription?.Dispose();
+            _higgsEntity.OnUpdateStateReceived -= SendResetToViewOnce;
+            StopControllingDirtiness();
+        }
+    }
+
+    internal class <#=parser.GetEntityName()#>NullTransportAdaptor : I<#=parser.GetEntityName()#>HiggsAdaptor, I<#=parser.GetEntityName()#>Commands, IUpdatable
+    {
+        private readonly <#=parser.GetEntityName()#>SyncedState _state;
+        private readonly I<#=parser.GetEntityName()#>LocalModel _model;
+        private readonly IUpdater _updater;
+
+        public <#=parser.GetEntityName()#>NullTransportAdaptor(IUpdater updater, <#=parser.GetEntityName()#>SyncedState state, I<#=parser.GetEntityName()#>LocalModel model)
+        {
+            _updater = updater;
+            _updater.Subscribe(this);
+            _state = state;
+            _model = model;
+        }
+
+    #region I<#=parser.GetEntityName()#>HiggsAdaptor
+        public I<#=parser.GetEntityName()#>SyncedStateReadonly State => _state;
+        public I<#=parser.GetEntityName()#>Commands Commands => this;
+    #endregion
+        
+    #region I<#=parser.GetEntityName()#>Commands
+
+<#
+    foreach (var cmd in parser.GetCommands())
+    {
+        var argsCall = CommandGenerator.ArgsCall(cmd.args);
+        argsCall = string.IsNullOrEmpty(argsCall) ? "_state" : $"_state, {argsCall}";
+#>
+        void I<#=parser.GetEntityName()#>Commands.<#=cmd.name#>(<#=CommandGenerator.ArgsDeclaration(cmd.args)#>)
+        {
+            _model.<#=cmd.name#>(<#=argsCall#>);
+        }
+
+<#
+
+    }
+#> 
+ 
+
+    #endregion
+
+    #region IUpdatable
+
+        void IUpdatable.Update()
+        {
+            _model.UpdateState(_state);
+        }
+
+    #endregion
+
+    #region IDisposable
+
+        public void Dispose()
+        {
+            _updater.Unsubscribe(this);
+        }
+
+    #endregion
+    }
+}

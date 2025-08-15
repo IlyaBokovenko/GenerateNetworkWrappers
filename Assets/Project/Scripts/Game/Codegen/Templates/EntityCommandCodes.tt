@@ -1,0 +1,96 @@
+﻿<#@ template debug="false" language="C#" hostspecific="true" #>
+<#@ assembly name="ThirdParty" #>
+<#@ parameter type = "System.String" name = "templateName"#>
+<#@ parameter type = "System.String" name = "schemaAssemblyName"#>
+<#@ parameter type = "System.String" name = "schemaTypeName"#>
+<#@ parameter type = "System.String" name = "entityNamespace"#>
+<#@ parameter type = "System.String" name = "additionalNamespaces"#>
+<#@ import namespace="System.Text" #>
+<#@ import namespace="System.Collections.Generic" #>
+<#@ import namespace="System.Linq" #>
+<#@ import namespace="UnityEditor" #>
+<#@ import namespace="RSG.Promises" #>
+<#@ import namespace="Project.Codegen.Editor.Network" #>
+<#@ include file="EntityGenerators.ttinclude"#>
+<#@ output extension=".cs" #>
+<#
+    var policy = new NetworkSchemaParser.Policy(schemaAssemblyName, schemaTypeName);
+    var parser = new NetworkSchemaParser(policy);
+#>
+<#
+    GenerateAdditionalNamespaces(additionalNamespaces);
+#>
+<#
+    GenerateHeaderComment(templateName);
+#>
+namespace <#=entityNamespace#>
+{
+    public enum <#=parser.GetEntityName()#>CommandCodes
+    {
+        // Processed internally in HiggsEntity
+        PrepareTeleport = 0x15,
+
+        // client-client commands (Server sends them directly to client)
+        // -------------------------------------------------------------
+<#
+    int i = 1;
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+        // syncing collections
+        SyncCollectionsRequest = <#=$"0x{i++:X}"#>,
+        SyncCollectionsResponse = <#=$"0x{i++:X}"#>,
+
+<#
+    }
+#>
+        // state events
+<#
+    foreach (var evt in parser.GetEvents())
+    {
+        // HiggsCommand.PrepareTeleport processed by HiggsEntity 
+        if (i == 0x15)
+            i++;
+#>
+        <#=evt.name#> = <#=$"0x{i++:X}"#>,
+<#        
+    }
+    
+    foreach (var prop in parser.GetProperties().Where(p => p.type.isDictionary))
+    {
+        // HiggsCommand.PrepareTeleport processed by HiggsEntity 
+        if (i == 0x15)
+            i++;
+#>
+        <#= PropertyGenerator.TriggerName(prop.name) #> = <#=$"0x{i++:X}"#>,
+<#        
+    }
+#>
+        // commands
+<#
+    foreach (var cmd in parser.GetCommands())
+    {
+        // HiggsCommand.PrepareTeleport processed by HiggsEntity 
+        if (i == 0x15)
+            i++;
+#>
+        <#=cmd.name#> = <#=$"0x{i++:X}"#>,
+<#        
+    }
+#>
+
+        // client-server commands
+        // ----------------------
+        HiThere = 0x50,
+        PleaseEmit = 0x51,
+        PleaseDestroy = 0x52,
+        PleaseAssignStaticEntities = 0x53,
+        PleaseEmitOwnerless = 0x54,
+
+        //server-client commands
+        // ----------------------
+        Welcome = 0xA0,
+        Emitted = 0xA1,
+        Destroyed = 0xA2,
+    }
+}

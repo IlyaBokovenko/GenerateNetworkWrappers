@@ -1,0 +1,24 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3843fc4eb82e0a84587ec2539823c6ec, type: 3}
+  m_Name: CodegenSettings
+  m_EditorClassIdentifier: 
+  Animators:
+  - _prefab: {fileID: 9100000, guid: f3d1005880f7ecd4b872cb13b9b2f803, type: 2}
+    _generationRelativePath: Game/Scenes/Battle/Gameplay/Player/Locomotion
+  NetworkWrappers:
+  - schemasAssembly: DestructibleSchemas
+    templatesPath: Game/Codegen/Templates
+    contractPath: Game/Scenes/Battle/Gameplay/DestructibleEnvironment/Generated/Contract
+    contractInternalPath: Game/Scenes/Battle/Gameplay/DestructibleEnvironment/Generated/Contract/Internal
+    modelPath: Game/Scenes/Battle/Gameplay/DestructibleEnvironment/Generated/Model
+    wrappersPath: Game/Scenes/Battle/Gameplay/DestructibleEnvironment/Generated/NetworkWrappers

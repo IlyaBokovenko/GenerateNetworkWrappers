@@ -1,0 +1,149 @@
+﻿<#@ template debug="false" language="C#" hostspecific="true" #>
+<#@ assembly name="ThirdParty" #>
+<#@ parameter type = "System.String" name = "templateName"#>
+<#@ parameter type = "System.String" name = "schemaAssemblyName"#>
+<#@ parameter type = "System.String" name = "schemaTypeName"#>
+<#@ parameter type = "System.String" name = "entityNamespace"#>
+<#@ parameter type = "System.String" name = "additionalNamespaces"#>
+<#@ import namespace="System.Text" #>
+<#@ import namespace="System.Collections.Generic" #>
+<#@ import namespace="System.Linq" #>
+<#@ import namespace="UnityEditor" #>
+<#@ import namespace="RSG.Promises" #>
+<#@ import namespace="Project.Codegen.Editor.Network" #>
+<#@ include file="EntityGenerators.ttinclude"#>
+<#@ output extension=".cs" #>
+<#
+    var policy = new NetworkSchemaParser.Policy(schemaAssemblyName, schemaTypeName);
+    var parser = new NetworkSchemaParser(policy);
+#>
+using System;
+using Project.Server.Higgs;
+<#
+    GenerateNamespaces(parser.GetNamespaces());
+    GenerateAdditionalNamespaces(additionalNamespaces);
+#>
+
+<#
+    GenerateHeaderComment(templateName);
+#>
+namespace <#=entityNamespace#>
+{
+    public class <#=parser.GetEntityName()#>CommandsReceiver : I<#=parser.GetEntityName()#>Commands, IDisposable
+    {
+        private I<#=parser.GetEntityName()#>Commands _model;
+        private HiggsEntity _entity;
+
+        public <#=parser.GetEntityName()#>CommandsReceiver(HiggsEntity entity, I<#=parser.GetEntityName()#>Commands model)
+        {
+            _entity = entity;
+            _model = model;
+
+            _entity.OnCommandReceived += HandleCommand;
+        }
+
+#region I<#=parser.GetEntityName()#>Commands
+
+<#
+    PushIndent(new string(' ', 2*4));
+    var cmdGen = new CommandGenerator(this);
+    foreach (var cmd in parser.GetCommands())
+    {
+        cmdGen.DelegateTo(cmd, "_model");
+    }
+    PopIndent();
+#> 
+
+#endregion
+        
+#region IDisposable
+
+        public void Dispose()
+        {
+            _entity.OnCommandReceived -= HandleCommand;
+        }
+
+#endregion
+
+        public void HandleCommand(MessageBuffer message, HiggsCommand higgsCommand)
+        {
+            <#=parser.GetEntityName()#>CommandCodes command = (<#=parser.GetEntityName()#>CommandCodes) (uint) higgsCommand;
+
+            switch (command)
+            {
+                case <#=parser.GetEntityName()#>CommandCodes.PrepareTeleport:
+                    // Processed in HiggsEntity
+                    break;
+<#
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+                case <#=parser.GetEntityName()#>CommandCodes.SyncCollectionsRequest:
+                case <#=parser.GetEntityName()#>CommandCodes.SyncCollectionsResponse:
+                    break;
+<#
+    }
+    
+    foreach (var cmd in parser.GetCommands())
+    {
+#>
+                case <#=parser.GetEntityName()#>CommandCodes.<#=cmd.name#>:
+                {
+<#
+        foreach (var arg in cmd.args)
+        {
+#>
+                    <#=arg.type#> <#=arg.name#> = <#=ReadCallForType(arg.type)#>;
+<#
+        }
+#>
+                    _model.<#= cmd.name #>(<#= CommandGenerator.ArgsCall(cmd.args) #>);
+                    break;
+                }
+<#
+    }
+
+    if (parser.GetEvents().Any())
+    {
+        foreach (var evt in parser.GetEvents())
+        {
+#>
+                case <#= parser.GetEntityName() #>CommandCodes.<#= evt.name #>:
+<#
+        }
+#>
+                    throw new NotImplementedException($"model should not receive state triggers but received {command}");
+<#
+    }
+#>
+                case <#=parser.GetEntityName()#>CommandCodes.HiThere:
+                case <#=parser.GetEntityName()#>CommandCodes.PleaseEmit:
+                case <#=parser.GetEntityName()#>CommandCodes.PleaseDestroy:
+                case <#=parser.GetEntityName()#>CommandCodes.PleaseAssignStaticEntities:
+                case <#=parser.GetEntityName()#>CommandCodes.PleaseEmitOwnerless:
+                case <#=parser.GetEntityName()#>CommandCodes.Welcome:
+                case <#=parser.GetEntityName()#>CommandCodes.Emitted:
+                case <#=parser.GetEntityName()#>CommandCodes.Destroyed:
+                    Utility.Debug.LogError($"[<#=parser.GetEntityName()#>Debug] Not implemented {command}");
+                    break;
+                //throw new NotImplementedException($"{command}");
+                default:
+                    throw new ArgumentOutOfRangeException();
+            }
+        }
+    }
+}
+<#+
+    private string ReadCallForType(NetworkSchemaParser.XType type)
+    {
+        if (type.HasUnderlyingType)
+        {
+            return $"({type.type})message.Read{CodegenUtils.FirstCharToUpperCase(type.underlyingType)}()";
+        }
+        else
+        {
+            return $"message.Read{CodegenUtils.FirstCharToUpperCase(type.type)}()";    
+        }
+        
+    }
+#>

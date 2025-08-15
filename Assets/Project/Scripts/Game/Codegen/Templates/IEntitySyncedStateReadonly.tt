@@ -1,0 +1,58 @@
+﻿<#@ template debug="true" language="C#" hostspecific="true" #>
+<#@ assembly name="ThirdParty" #>
+<#@ parameter type = "System.String" name = "templateName"#>
+<#@ parameter type = "System.String" name = "schemaAssemblyName"#>
+<#@ parameter type = "System.String" name = "schemaTypeName"#>
+<#@ parameter type = "System.String" name = "entityNamespace"#>
+<#@ parameter type = "System.String" name = "additionalNamespaces"#>
+<#@ import namespace="System.Text" #>
+<#@ import namespace="System.Collections.Generic" #>
+<#@ import namespace="System.Linq" #>
+<#@ import namespace="UnityEditor" #>
+<#@ import namespace="RSG.Promises" #>
+<#@ import namespace="Project.Codegen.Editor.Network" #>
+<#@ include file="EntityGenerators.ttinclude"#>
+<#@ output extension=".cs" #>
+<#
+    var policy = new NetworkSchemaParser.Policy(schemaAssemblyName, schemaTypeName);
+    var parser = new NetworkSchemaParser(policy);
+#>
+using System;
+<#
+    GenerateNamespaces(parser.GetNamespaces());
+    GenerateAdditionalNamespaces(additionalNamespaces);
+#>
+
+<#
+    GenerateHeaderComment(templateName);
+#>
+namespace <#=entityNamespace#>
+{
+    public interface I<#=parser.GetEntityName()#>SyncedStateReadonly
+    {
+<#
+        PushIndent(new string(' ', 2*4));
+        
+        var delGen = new DelegateGenerator(this);
+        parser.GetEventDelegates().Each(delGen.Type);
+
+        if (parser.GetEventDelegates().Any())
+        {
+            WriteLine("");
+        }
+
+        var eventGen = new EventGenerator(this);
+        parser.GetEvents().Each(eventGen.InterfaceDeclaration);
+#>
+event Action OnChanged;
+<#
+        var propGen = new PropertyGenerator(this);
+        parser.GetProperties().Each(prop =>
+        {
+            propGen.InterfaceDeclaration(prop, isReadOnly: true, changeEvent: true);
+            WriteLine("");
+        });
+        PopIndent();
+#>
+    }
+}

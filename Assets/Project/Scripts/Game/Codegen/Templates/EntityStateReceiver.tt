@@ -1,0 +1,328 @@
+﻿<#@ template debug="true" language="C#" hostspecific="true" #>
+<#@ assembly name="ThirdParty" #>
+<#@ parameter type = "System.String" name = "templateName"#>
+<#@ parameter type = "System.String" name = "schemaAssemblyName"#>
+<#@ parameter type = "System.String" name = "schemaTypeName"#>
+<#@ parameter type = "System.String" name = "entityNamespace"#>
+<#@ parameter type = "System.String" name = "additionalNamespaces"#>
+<#@ import namespace="System.Text" #>
+<#@ import namespace="System.Collections.Generic" #>
+<#@ import namespace="System.Linq" #>
+<#@ import namespace="UnityEditor" #>
+<#@ import namespace="RSG.Promises" #>
+<#@ import namespace="Project.Codegen.Editor.Network" #>
+<#@ include file="EntityGenerators.ttinclude"#>
+<#@ output extension=".cs" #>
+<#
+    var policy = new NetworkSchemaParser.Policy(schemaAssemblyName, schemaTypeName);
+    var parser = new NetworkSchemaParser(policy);
+#>
+using System;
+using Project.Server.Higgs;
+using UnityEngine;
+<#
+    GenerateNamespaces(parser.GetNamespaces());
+    GenerateAdditionalNamespaces(additionalNamespaces);
+#>
+
+<#
+    GenerateHeaderComment(templateName);
+#>
+namespace <#=entityNamespace#>
+{
+    public class <#=parser.GetEntityName()#>SyncedStateReceiver : IDisposable
+    {
+        private <#=parser.GetEntityName()#>SyncedState _state;
+        private HiggsEntity _entity;
+<#
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+        private System.Guid _id;
+        private bool _isCollectionsSynced;
+<#        
+    }
+#>
+
+        public <#=parser.GetEntityName()#>SyncedStateReceiver(HiggsEntity entity, <#=parser.GetEntityName()#>SyncedState state)
+        {
+<#
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+            _id = Guid.NewGuid();
+
+<#        
+    }
+#>
+            _entity = entity;
+            _state = state;
+
+            _entity.OnUpdateStateReceived += HandleUpdateState;
+            _entity.OnCommandReceived += HandleCommand;
+<#
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+
+            SyncCollectionsRequest();
+<#        
+    }
+#>
+        }
+
+        public void HandleUpdateState(MessageBuffer message, float time)
+        {
+<#
+    
+    foreach (var penum in parser.GetPackingEnums())
+    {
+#>
+            _state.<#=PackedEnumGenerator.PropertyName(penum)#> = (<#=PackedEnumGenerator.TypeName(penum)#>)<#=ReadCallForType(penum.type)#>;
+<#
+    }
+    
+    foreach (var prop in parser.GetProperties())
+    {
+        if (!prop.IsPacked && !prop.type.isDictionary)
+        {
+#>
+            _state.<#= prop.name #> = <#=ReadCallForType(prop.type)#>;
+<#
+        }
+    }
+#>              
+        }
+
+        public void HandleCommand(MessageBuffer message, HiggsCommand higgsCommand)
+        {
+            <#=parser.GetEntityName()#>CommandCodes command = (<#=parser.GetEntityName()#>CommandCodes) (uint) higgsCommand;
+
+            switch (command)
+            {
+                case <#=parser.GetEntityName()#>CommandCodes.PrepareTeleport:
+                    // Processed in HiggsEntity
+                    break;
+<#
+   if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+                case <#=parser.GetEntityName()#>CommandCodes.SyncCollectionsRequest:
+                    break;
+                case <#=parser.GetEntityName()#>CommandCodes.SyncCollectionsResponse:
+                    HandleSyncCollectionsResponse(message);
+                    break;
+<#        
+    }
+   
+    foreach (var evt in parser.GetEvents())
+    {
+#>
+                case <#=parser.GetEntityName()#>CommandCodes.<#=evt.name#>:
+                {
+<#
+        foreach (var arg in evt.args)
+        {
+            if (arg.type.isArray)
+            {
+#>
+                    int <#= arg.name #>Length = message.ReadInt();
+                    <#= arg.type #> <#= arg.name #> = new <#= arg.type.arrayElementType #>[<#= arg.name #>Length];
+                    for(int i = 0; i < <#= arg.name #>Length; i++)
+                    {
+                      <#= arg.name #>[i] = <#= ReadCallForType(arg.type.arrayElementType) #>;   
+                    }
+<#
+            }
+            else
+            {
+#>
+                    <#= arg.type #> <#= arg.name #> = <#= ReadCallForType(arg.type) #>;
+<#
+            }
+        }
+#>
+                    _state.Trigger<#= evt.name #>(<#= CommandGenerator.ArgsCall(evt.args) #>);
+                    break;
+                }
+<#
+    }
+
+    foreach (var prop in parser.GetProperties().Where(p => p.type.isDictionary))
+    {
+        PushIndent(new string(' ', 4*4));
+        HandleCollectionModification(parser, prop);
+        PopIndent();
+    }
+    
+    if (parser.GetCommands().Any())
+    {
+        foreach (var cmd in parser.GetCommands())
+        {
+#>
+                case <#= parser.GetEntityName() #>CommandCodes.<#= cmd.name #>:
+<#
+        }
+#>
+                    // skip model commands
+                    break;                    
+<#
+    }
+#>
+                case <#=parser.GetEntityName()#>CommandCodes.HiThere:
+                case <#=parser.GetEntityName()#>CommandCodes.PleaseEmit:
+                case <#=parser.GetEntityName()#>CommandCodes.PleaseDestroy:
+                case <#=parser.GetEntityName()#>CommandCodes.PleaseAssignStaticEntities:
+                case <#=parser.GetEntityName()#>CommandCodes.PleaseEmitOwnerless:
+                case <#=parser.GetEntityName()#>CommandCodes.Welcome:
+                case <#=parser.GetEntityName()#>CommandCodes.Emitted:
+                case <#=parser.GetEntityName()#>CommandCodes.Destroyed:
+                    Utility.Debug.LogError($"[<#=parser.GetEntityName()#>Debug] Not implemented {command}");
+                    break;
+                //throw new NotImplementedException($"{command}");
+                default:
+                    throw new ArgumentOutOfRangeException();
+            }
+        }
+
+#region IDisposable
+
+        public void Dispose()
+        {
+            _entity.OnUpdateStateReceived -= HandleUpdateState;
+            _entity.OnCommandReceived -= HandleCommand;
+        }
+
+#endregion
+<#
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+
+        private void SyncCollectionsRequest()
+        {
+            var message =  _entity.AllocateMessage();
+            var bytes = _id.ToByteArray();
+            message.Write(bytes.Length);
+            message.Write(bytes, 0, bytes.Length);
+            _entity.SendCommand(message, (HiggsCommand)(uint)<#=parser.GetEntityName()#>CommandCodes.SyncCollectionsRequest);
+        }
+        
+        private void HandleSyncCollectionsResponse(MessageBuffer message)
+        {
+            var length = message.ReadInt();
+            var bytes = new byte[length];
+            message.ReadBytes(bytes, 0, length);
+            var id = new Guid(bytes);
+            if (id != _id)
+                return;
+<#
+    foreach (var prop in parser.GetProperties().Where(p => p.type.isDictionary))
+    {
+#>
+
+            length = message.ReadInt();
+            {
+                var pairs = new KeyValuePair<#= PropertyGenerator.DictionaryGenericArguments(prop) #>[length];
+                for (int i = 0; i < length; i++)
+                {
+                    var key = <#= ReadCallForType(prop.type.dictionaryKeyType) #>;
+                    var value = <#= ReadCallForType(prop.type.dictionaryValueType) #>;
+                    var pair = new KeyValuePair<#= PropertyGenerator.DictionaryGenericArguments(prop) #>(key, value);
+                    pairs[i] = pair;
+                }
+
+                try
+                {
+                    _state.Change<#= prop.name #>(pairs);
+                }
+                catch(Exception e)
+                {
+                    Debug.LogException(e);
+                }
+                
+            }
+<#      
+    }
+#>
+
+            _isCollectionsSynced = true;
+        }
+<#        
+    }
+#>
+
+    }
+}
+<#+
+    private void HandleCollectionModification(NetworkSchemaParser parser, NetworkSchemaParser.Property prop)
+    {
+#>
+case <#= parser.GetEntityName() #>CommandCodes.<#=PropertyGenerator.TriggerName(prop.name)#>:
+{
+<#+
+        if (parser.GetProperties().Any(p => p.type.isDictionary))
+        {
+#>
+    if(!_isCollectionsSynced)
+        break;
+
+<#+       
+        }
+#>
+    var modification = (CollectionModification) message.ReadUint();
+    var length = message.ReadInt();
+    switch (modification)
+    {
+        case CollectionModification.Add:
+        case CollectionModification.Change:
+            var pairs = new KeyValuePair<#= PropertyGenerator.DictionaryGenericArguments(prop) #>[length];
+            for (int i = 0; i < length; i++)
+            {
+                var key = <#= ReadCallForType(prop.type.dictionaryKeyType) #>;
+                var value = <#= ReadCallForType(prop.type.dictionaryValueType) #>;
+                var pair = new KeyValuePair<#= PropertyGenerator.DictionaryGenericArguments(prop) #>(key, value);
+                pairs[i] = pair;
+            }
+
+            if (modification == CollectionModification.Add)
+                _state.Add<#= prop.name #>(pairs);
+            else
+                _state.Change<#= prop.name #>(pairs);
+            break;
+        case CollectionModification.Delete:
+            var keys = new <#= prop.type.dictionaryKeyType #>[length];
+            for (int i = 0; i < length; i++)
+            {
+                var key = <#= ReadCallForType(prop.type.dictionaryKeyType) #>;
+                keys[i] = key;
+            }
+
+            _state.Delete<#= prop.name #>(keys);
+            break;
+        default:
+            throw new ArgumentOutOfRangeException();
+    }
+
+    break;
+}
+<#+
+    }
+
+    private string ReadCallForType(NetworkSchemaParser.XType type)
+    {
+        string strType = type.HasUnderlyingType ? type.underlyingType : type.type;
+        if (strType == "bool")
+            strType = "boolean";
+        
+        if (type.HasUnderlyingType)
+        {
+            return $"({type.type})message.Read{CodegenUtils.FirstCharToUpperCase(strType)}()";
+        }
+        else
+        {
+            return $"message.Read{CodegenUtils.FirstCharToUpperCase(strType)}()";    
+        }
+        
+    }
+#>

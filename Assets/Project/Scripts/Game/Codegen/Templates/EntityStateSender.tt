@@ -1,0 +1,323 @@
+﻿<#@ template debug="true" language="C#" hostspecific="true" #>
+<#@ assembly name="ThirdParty" #>
+<#@ parameter type = "System.String" name = "templateName"#>
+<#@ parameter type = "System.String" name = "schemaAssemblyName"#>
+<#@ parameter type = "System.String" name = "schemaTypeName"#>
+<#@ parameter type = "System.String" name = "entityNamespace"#>
+<#@ parameter type = "System.String" name = "contractNamespace"#>
+<#@ parameter type = "System.String" name = "additionalNamespaces"#>
+<#@ import namespace="System.Text" #>
+<#@ import namespace="System.Collections.Generic" #>
+<#@ import namespace="System.Linq" #>
+<#@ import namespace="UnityEditor" #>
+<#@ import namespace="RSG.Promises" #>
+<#@ import namespace="Project.Codegen.Data" #>
+<#@ import namespace="Project.Codegen.Editor.Network" #>
+<#@ include file="EntityGenerators.ttinclude"#>
+<#@ output extension=".cs" #>
+<#
+    var policy = new NetworkSchemaParser.Policy(schemaAssemblyName, schemaTypeName);
+    var parser = new NetworkSchemaParser(policy);
+#>
+using System;
+using Project.Server.Higgs;
+<#
+    GenerateNamespaces(parser.GetNamespaces());
+    GenerateAdditionalNamespaces(additionalNamespaces);
+#>
+using static <#=contractNamespace#>.I<#=parser.GetEntityName()#>SyncedStateReadonly;
+
+<#
+    GenerateHeaderComment(templateName);
+#>
+namespace <#=entityNamespace#>
+{
+    public class <#=parser.GetEntityName()#>SyncedStateSender : I<#=parser.GetEntityName()#>SyncedState, IDisposable
+    {
+        private <#=parser.GetEntityName()#>SyncedState _state;
+        private HiggsEntity _entity;
+        private HiggsService _higgsService;
+
+        public <#=parser.GetEntityName()#>SyncedStateSender(<#=parser.GetEntityName()#>SyncedState state, HiggsEntity higgsEntity, HiggsService service)
+        {
+            _state = state;
+            _entity = higgsEntity;
+            _higgsService = service;
+            _entity.OnSerializeStateReceived += HandleSerializeState;
+<#
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+            _entity.OnCommandReceived += HandleCommand;
+<#        
+    }
+#>
+        }
+
+#region I<#=parser.GetEntityName()#>SyncedState
+
+        public event Action OnChanged
+        {
+            add { _state.OnChanged += value; }
+            remove { _state.OnChanged -= value; }
+        }
+        
+<#
+    PushIndent(new string(' ', 2*4));
+    var evtGen = new EventGenerator(this);
+    foreach (var evt in parser.GetEvents())
+    {
+        evtGen.DelegateTo(evt, "_state", () =>
+        {
+            SendEvent(parser, evt);
+        });
+        WriteLine("");
+    }
+    
+    WriteLine("");
+    
+    var propGen = new PropertyGenerator(this);
+    parser.GetProperties().Each(prop =>
+    {
+        if (prop.type.isDictionary)
+        {
+            propGen.DelegateDictionaryPropertyTo(prop, false, true, "_state",
+                modification => SendCollectionModification(parser, prop, modification));
+        }
+        else
+        {
+            propGen.DelegateNormalPropertyTo(prop, isReadOnly: false, changeEvent: true, del:"_state");
+        }
+        WriteLine("");
+    });
+    
+    var enumGen = new PackedEnumGenerator(this);
+    parser.GetPackingEnums().Each(penum =>
+    {
+        enumGen.DelegateTo(penum, "_state");
+        WriteLine("");
+    });
+
+    PopIndent();
+#>                
+
+#endregion
+
+#region IDisposable
+
+        public void Dispose()
+        {
+            _entity.OnSerializeStateReceived -= HandleSerializeState;
+<#
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+            _entity.OnCommandReceived -= HandleCommand;
+<#        
+    }
+#>
+        }
+
+#endregion
+<#
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+
+        private void HandleCommand(MessageBuffer message, HiggsCommand higgsCommand)
+        {
+            <#=parser.GetEntityName()#>CommandCodes command = (<#=parser.GetEntityName()#>CommandCodes) (uint) higgsCommand;
+
+            switch (command)
+            {
+                case <#=parser.GetEntityName()#>CommandCodes.SyncCollectionsResponse:
+                    break;
+                case <#=parser.GetEntityName()#>CommandCodes.SyncCollectionsRequest:
+                    SyncCollectionsResponse(message);
+                    break;
+            }
+        }
+<#        
+    }
+#>
+
+        private void HandleSerializeState(MessageBuffer message)
+        {
+<#
+    
+    foreach (var penum in parser.GetPackingEnums())
+    {
+#>
+            message.Write((<#=penum.type#>)_state.<#=PackedEnumGenerator.PropertyName(penum)#>);
+<#
+    }
+    
+    foreach (var prop in parser.GetProperties())
+    {
+        if (!prop.IsPacked && !prop.type.isDictionary)
+        {
+            if (prop.type.HasUnderlyingType)
+            {
+#>
+            message.Write((<#=prop.type.underlyingType#>)_state.<#= prop.name #>);
+<#
+            }
+            else
+            {
+#>
+            message.Write(_state.<#= prop.name #>);
+<#
+            }
+        }
+    }
+#>
+            _entity.NextStateSendIsReliable();              
+        }
+
+        private void PrepareTeleport()
+        {
+            MessageBuffer message = _entity.AllocateMessage();
+            message.Write(_higgsService.BattleTime);
+            _entity.SendCommand(message, HiggsCommand.PrepareTeleport);
+        }
+<#
+    if (parser.GetProperties().Any(p => p.type.isDictionary))
+    {
+#>
+
+        private void SyncCollectionsResponse(MessageBuffer message)
+        {
+            var length = message.ReadInt();
+            var guid = new byte[length];
+            message.ReadBytes(guid, 0, length);
+            
+            var newMessage = _higgsService.AllocateMessage();
+            newMessage.Write(guid.Length);
+            newMessage.Write(guid, 0, guid.Length);
+<#
+    foreach (var prop in parser.GetProperties().Where(p => p.type.isDictionary))
+    {
+#>
+
+            newMessage.Write(_state.<#= prop.name #>.Count);
+            foreach (var pair in _state.<#= prop.name #>)
+            {
+                newMessage.Write(pair.Key);
+                newMessage.Write(pair.Value);
+            }
+<#      
+    }
+#>      
+
+            _entity.SendCommand(newMessage, (HiggsCommand) (uint) <#=parser.GetEntityName()#>CommandCodes.SyncCollectionsResponse);
+        }
+<#        
+    }
+#>
+
+
+
+    }
+}
+<#+
+    void SendCollectionModification(NetworkSchemaParser parser, NetworkSchemaParser.Property prop, CollectionModification modification)
+    {
+#>
+MessageBuffer message = _entity.AllocateMessage();
+message.Write((uint)<#=$"CollectionModification.{modification.ToString()}"#>);
+<#+
+        switch (modification)
+        {
+            case CollectionModification.Add:
+            case CollectionModification.Change:
+#>
+message.Write(pairs.Length);
+foreach(var pair in pairs)
+{
+<#+
+                PushIndent(new string(' ', 1*4));
+                WriteCall("pair.Key", prop.type.dictionaryKeyType);
+                WriteCall("pair.Value", prop.type.dictionaryValueType);
+                PopIndent();
+#>
+}
+<#+
+                break;
+            case CollectionModification.Delete:
+#>
+message.Write(keys.Length);
+foreach(var key in keys)
+{
+<#+
+                PushIndent(new string(' ', 1*4));
+                WriteCall("key", prop.type.dictionaryKeyType);
+                PopIndent();
+#>
+}
+<#+
+                break;
+        }
+#>
+_entity.SendCommand(message, (HiggsCommand)(uint)<#=parser.GetEntityName()#>CommandCodes.<#=PropertyGenerator.TriggerName(prop.name)#>);
+<#+
+    }
+
+
+    void SendEvent(NetworkSchemaParser parser, NetworkSchemaParser.Event evt)
+    {
+        if (evt.isTeleport)
+        {
+#>
+PrepareTeleport();
+
+<#+
+        }
+#>
+MessageBuffer message = null;
+<#+
+        if (evt.args.Length > 0)
+        {
+#>
+message =  _entity.AllocateMessage();
+<#+
+        }
+        
+        foreach (var arg in evt.args)
+        {
+            WriteCall(arg.name, arg.type);
+        }
+#>
+_entity.SendCommand(message, (HiggsCommand)(uint)<#=parser.GetEntityName()#>CommandCodes.<#=evt.name#>);
+<#+
+    }
+
+    void WriteCall(string name, NetworkSchemaParser.XType type)
+    {
+        if (type.isArray)
+        {
+#>
+message.Write(<#= name #>.Length);
+foreach(var element in <#= name #>)
+{
+<#+
+            PushIndent(new string(' ', 1*4));
+            WriteCall("element", type.arrayElementType);
+            PopIndent();
+#>    
+} 
+<#+
+        }
+        else if (type.HasUnderlyingType)
+        {
+#>
+message.Write(<#=$"({type.underlyingType}){name}"#>);
+<#+
+        }
+        else
+        {
+#>
+message.Write(<#=name#>);
+<#+
+        }       
+    }
+#>

@@ -1,0 +1,87 @@
+﻿<#@ template debug="false" language="C#" hostspecific="true" #>
+<#@ assembly name="ThirdParty" #>
+<#@ parameter type = "System.String" name = "templateName"#>
+<#@ parameter type = "System.String" name = "schemaAssemblyName"#>
+<#@ parameter type = "System.String" name = "schemaTypeName"#>
+<#@ parameter type = "System.String" name = "entityNamespace"#>
+<#@ parameter type = "System.String" name = "additionalNamespaces"#>
+<#@ import namespace="System.Text" #>
+<#@ import namespace="System.Collections.Generic" #>
+<#@ import namespace="System.Linq" #>
+<#@ import namespace="UnityEditor" #>
+<#@ import namespace="RSG.Promises" #>
+<#@ import namespace="Project.Codegen.Editor.Network" #>
+<#@ include file="EntityGenerators.ttinclude"#>
+<#@ output extension=".cs" #>
+<#
+    var policy = new NetworkSchemaParser.Policy(schemaAssemblyName, schemaTypeName);
+    var parser = new NetworkSchemaParser(policy);
+ #>
+using Project.Server.Higgs;
+<#
+    GenerateNamespaces(parser.GetNamespaces());
+    GenerateAdditionalNamespaces(additionalNamespaces);
+#>
+
+<#
+    GenerateHeaderComment(templateName);
+#>
+namespace <#=entityNamespace#>
+{
+    public class <#=parser.GetEntityName()#>CommandsSender : I<#=parser.GetEntityName()#>Commands
+    {
+        private HiggsEntity _higgsEntity;
+
+        public <#=parser.GetEntityName()#>CommandsSender(HiggsEntity higgsEntity)
+        {
+            _higgsEntity = higgsEntity;
+        }
+
+#region I<#=parser.GetEntityName()#>Commands
+
+<#
+
+    var cmdGen = new CommandGenerator(this);
+    foreach (var cmd in parser.GetCommands())
+    {
+#>
+        public void <#=cmd.name#>(<#=CommandGenerator.ArgsDeclaration(cmd.args)#>)
+        {
+<#
+    PushIndent(new string(' ', 3*4));
+    SendCommand(parser, cmd);
+    PopIndent();
+#>
+        }
+<#
+
+    }
+#> 
+
+#endregion
+    }
+}
+<#+
+    void SendCommand(NetworkSchemaParser parser, NetworkSchemaParser.Command cmd)
+    {
+#>
+MessageBuffer message = null;
+<#+
+        if (cmd.args.Length > 0)
+        {
+#>
+message =  _higgsEntity.AllocateMessage();
+<#+
+        }
+        
+        foreach (var arg in cmd.args)
+        {
+#>
+message.Write(<#=arg.name#>);
+<#+
+        }
+#>
+_higgsEntity.SendCommand(message, (HiggsCommand)(uint)<#=parser.GetEntityName()#>CommandCodes.<#=cmd.name#>);
+<#+
+    }
+#>

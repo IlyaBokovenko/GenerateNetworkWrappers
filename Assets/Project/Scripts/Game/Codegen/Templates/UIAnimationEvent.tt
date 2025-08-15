@@ -1,0 +1,25 @@
+<#@ template debug="false" language="C#" hostspecific="true" #>
+<#@ assembly name="System.Core" #>
+<#@ parameter type = "System.String" name = "newValue"#>
+<#@ import namespace="Project.Ui.Tools.Animations" #>
+<#@ import namespace="Project.Codegen.Editor" #>
+<#@ import namespace="UnityEngine" #>
+<#@ output extension=".cs" #>
+namespace Project.Ui.Tools.Animations
+{
+    public enum UIAnimationEvent
+    {
+<#
+    string[] oldValues = UIAnimationEvent.GetNames(typeof(UIAnimationEvent));
+    int length = oldValues.Length;
+    for (int index = 0; index < length; index++)
+    {
+        string value = oldValues[index];
+#>
+        <#= value #> = <#= index #>,
+<#
+    }
+#>
+        <#=newValue#> = <#= length #>,
+    }
+}
