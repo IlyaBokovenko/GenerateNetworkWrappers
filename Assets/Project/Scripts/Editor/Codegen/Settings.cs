@@ -9,23 +9,7 @@ namespace Project.Codegen.Editor
     [CreateAssetMenu(menuName = "Codegen/Settings", fileName = "CodegenSettings")]
     public class Settings : ScriptableObject
     {
-        public AnimatorSettings[] Animators;
         public NetworkWrapperSettings[] NetworkWrappers;
-
-        [Serializable]
-        public struct AnimatorSettings
-        {
-            [AssetSelector(Filter = "t:AnimatorController", FlattenTreeView = true)]
-            [SerializeField]
-            private AnimatorController _prefab;
-
-            [FolderPath(ParentFolder = "Assets/Project/Scripts", RequireExistingPath = true)]
-            [SerializeField]
-            private string _generationRelativePath;
-
-            public AnimatorController Prefab => _prefab;
-            public string GenerationRelativePath => "Assets/Project/Scripts/" + _generationRelativePath;
-        }
 
         [Serializable]
         public struct NetworkWrapperSettings
